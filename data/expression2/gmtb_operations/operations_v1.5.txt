@@ -26,6 +26,7 @@
 
 if(first() | dupefinished()){
     
+    #v1.51  - bugfixes
     #v1.5   - changes to block names, primitive position-based saving system + table backup to freeze and restart OPS, config hotloader beta
     #v1.49  - how many cars til minimum is met, autowire code cleanup and consoliation + QA in preparation for update system
     #v1.48  - added "delivered by", removed old autowire code, added a passthrough for some tracker data
@@ -1365,7 +1366,7 @@ event chat(Ply:entity, Said:string, Team:number){
             if(Wirelink["viewer",entity] != _NO_ENTITY){
                 
                 Wirelink["viewer",entity]:createWire(entity(),"SegmentsActive","SegmentsActive")
-                Wirelink["viewer",entity]:createWire(entity(),"TargetCarcount","TargetCarcount")
+                Wirelink["viewer",entity]:createWire(Wirelink["config",entity],"TargetCarcount")
                 
             }
             
@@ -1401,6 +1402,7 @@ event chat(Ply:entity, Said:string, Team:number){
                 entity():createWire(Wirelink["config",entity],"Colors","Colors")
                 entity():createWire(Wirelink["config",entity],"LadingDescriptions","LadingDescriptions")
                 entity():createWire(Wirelink["config",entity],"Map","Map")
+                entity():createWire(Wirelink["config",entity],"TargetCarcount","TargetCarcount")
                 entity():createWire(Wirelink["config",entity],"ConfigName","ConfigName")
                 entity():createWire(Wirelink["config",entity],"Era","Era")
                 
@@ -1445,7 +1447,7 @@ event chat(Ply:entity, Said:string, Team:number){
             LadingDescriptionsLoaded = LadingDescriptions:clone()
             MapLoaded = Map
             ConfigNameLoaded = ConfigName
-            if(Era == ""){EraLoaded = Era} #since players can also set this
+            if(Era != ""){EraLoaded = Era} #since players can also set this
             
             SegmentsLoaded["0",table] = table("job" = "CAR FAILED TO ROUTE","color" = vec(255,0,255))
             CommandStack = table(table("command" = "first","stage" = "starting"))

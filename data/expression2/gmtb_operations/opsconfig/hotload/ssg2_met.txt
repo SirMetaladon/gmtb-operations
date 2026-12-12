@@ -1,10 +1,12 @@
-@name gmtb_operations/opsconfig/hotload/ssg2_std
+@name gmtb_operations/opsconfig/hotload/ssg2_met
 @persist IndTurn:number [Tracks WorldMarks Segments Trains TrainPresets Colors LadingDescriptions]:table [Map ConfigName Era]:string
 @outputs IndTurn:number [Tracks WorldMarks Segments Trains TrainPresets Colors LadingDescriptions]:table [Map ConfigName Era]:string
 @trigger none
 
 IndTurn = 100 #How many minutes it takes to change a car to unloaded once it reaches an industry
 
+CFGVersion = 1.6
+#v1.6  - added automatic version check against GitHub
 #v1.5  - hotloader edition, fixed Kahuna tracks, plastic pellet hoppers, corn syrup lading, PSC markers
 #v1.12 - added more train presets
 #v1.1  - added train B-6 which means cars aren't hitchhiking on Train 72 to get to Rockfort, fixed Zone 4 colors, through trains have more thru cars
@@ -25,7 +27,7 @@ TrainPresets = table()
 TargetCarcount = 250
 
 Map = "gm_sunsetgulch2"
-ConfigName = "SSG2 Std v1.5"
+ConfigName = "Metaladon's SSG2 "+CFGVersion
 Era = "1970s 1980s"
 
 Colors = table()
@@ -184,6 +186,70 @@ if(Map != _MAP){
     print("Wrong configuration for \""+_MAP+"\". This config is designed for "+Map)
     
 }
+
+#VCHECK: Pulls the version number out of a downloaded copy of the config. Returns "" if it cannot find one.
+function string vcheckParse(Body:string){
+    
+    local Key = "CFGVersion = "
+    
+    local P = Body:left(3000):find(Key)
+    
+    if(P == 0){return ""}
+    
+    local Cut = Body:sub(P + Key:length(), P + Key:length() + 15):explode("\"")
+    
+    local V = Cut[1,string]
+    
+    if(V:findRE("^[%d%.]+$") == 0){return ""}
+    
+    return V
+    
+}
+
+
+#VCHECK: Everything HTTP is inside #ifdef: if the server has not enabled the E2 "http" extension, the config still loads.
+#ifdef httpRequest(s)
+
+    event httpLoaded(Body:string, Size:number, Url:string){
+        
+        local Theirs = vcheckParse(Body)
+        
+        if(Theirs != ""){
+            
+            if(Theirs:toNumber() > CFGVersion){
+                
+                printColor(vec(255,170,0),"[OPSConfig Version] ",vec(255,255,255),"This config ("+ConfigName+", version "+CFGVersion+") is OUT OF DATE. GitHub has version "+Theirs+". Download the new one from SirMetaladon/gmtb-operations.")
+                
+            }else{
+                
+                printColor(vec(0,255,0),"[OPSConfig Version] Config is up to or beyond web version "+CFGVersion+".")
+                
+            }
+            
+        }
+        
+    }
+        
+    timer("vcheck",0.1,0,function(){
+        
+        if(httpCanRequest()){
+            
+            httpRequest("https://raw.githubusercontent.com/SirMetaladon/gmtb-operations/main/data/expression2/"+entity():getName()+".txt")
+            timerStop("vcheck")
+            
+        }else{
+            
+            timerAdjust("vcheck",5,0)
+            
+        }
+        
+    })
+    
+#else
+
+    print("[OPSConfig Version] Server has not enabled the E2 http extension.")
+    
+#endif
 
 print("Config name "+ConfigName+", default carcount "+TargetCarcount+", default era \""+Era+"\"")
 
