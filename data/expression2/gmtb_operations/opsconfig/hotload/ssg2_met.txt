@@ -1,6 +1,6 @@
 @name gmtb_operations/opsconfig/hotload/ssg2_met
-@persist IndTurn:number [Tracks WorldMarks Segments Trains TrainPresets Colors LadingDescriptions]:table [Map ConfigName Era]:string
-@outputs IndTurn:number [Tracks WorldMarks Segments Trains TrainPresets Colors LadingDescriptions]:table [Map ConfigName Era]:string
+@persist [IndTurn TargetCarcount]:number [Tracks WorldMarks Segments Trains TrainPresets Colors LadingDescriptions]:table [Map ConfigName Era]:string
+@outputs [IndTurn TargetCarcount]:number [Tracks WorldMarks Segments Trains TrainPresets Colors LadingDescriptions]:table [Map ConfigName Era]:string
 @trigger none
 
 IndTurn = 100 #How many minutes it takes to change a car to unloaded once it reaches an industry

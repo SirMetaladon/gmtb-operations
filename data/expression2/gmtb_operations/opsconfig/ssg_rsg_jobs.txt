@@ -3,7 +3,8 @@
 
 IndTurn = 50 #How many minutes it takes to change a car to unloaded once it reaches an industry (reccomended 20-30 mins)
 
-#v1.3  - minor tinkering with industries and blocks, fixed CRM and added reciprocal RCM, mucked with rip track behavior, removed RRD as a test
+#v1.4   - hotloader, auto updating, wooo
+#v1.3   - minor tinkering with industries and blocks, fixed CRM and added reciprocal RCM, mucked with rip track behavior, removed RRD as a test
 #v1.21  - moved shreveport over to the new exit
 #v1.2   - removed hanging WGV train, added lading descriptors, added cutoffs for inbounds so they don't stack, fixed wolin spawn exclusion
 #v1.1   - removed WGV, added CRM container train, gave Drock a marker
