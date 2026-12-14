@@ -1,6 +1,6 @@
 @name gmtb_operations/opsconfig/hotload/ssgrsg_met
-@persist [IndTurn TargetCarcount]:number [Tracks WorldMarks Segments Trains TrainPresets Colors LadingDescriptions]:table [Map ConfigName Era]:string
-@outputs [IndTurn TargetCarcount]:number [Tracks WorldMarks Segments Trains TrainPresets Colors LadingDescriptions]:table [Map ConfigName Era]:string
+@persist [IndTurn TargetCarcount CFGVersion]:number [Tracks WorldMarks Segments Trains TrainPresets Colors LadingDescriptions]:table [Map ConfigName Era]:string
+@outputs [IndTurn TargetCarcount CFGVersion]:number [Tracks WorldMarks Segments Trains TrainPresets Colors LadingDescriptions]:table [Map ConfigName Era]:string
 
 IndTurn = 50 #How many minutes it takes to change a car to unloaded once it reaches an industry (reccomended 20-30 mins)
 
@@ -105,7 +105,7 @@ function string vcheckParse(Body:string){
     
     if(P == 0){return ""}
     
-    local Cut = Body:sub(P + Key:length(), P + Key:length() + 15):explode("\"")
+    local Cut = Body:sub(P + Key:length(), P + Key:length() + 15):explode("\n")
     
     local V = Cut[1,string]
     
@@ -131,7 +131,7 @@ function string vcheckParse(Body:string){
                 
             }else{
                 
-                printColor(vec(0,255,0),"[OPSConfig Version] Config is up to or beyond web version "+CFGVersion+".")
+                printColor(vec(0,255,0),"[OPSConfig Version] \""+entity():getName()+"\" is up to or beyond web version "+CFGVersion+".")
                 
             }
             
