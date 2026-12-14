@@ -1,0 +1,791 @@
+@name gmtb_operations/opsgo_v1.0
+@inputs [Tracks WorldMarks]:table [ConfigName Map]:string CurrentCarcount:number
+@persist [Version IxConfig]:string
+@persist [IxName IxInd Spots]:table [IxKeys IxLow]:array
+@persist [IxPos IxCount IxIndCount IxBuilt PerfTest PlayerCore OpsStandoff TrackLift TrackNoclip MaxList DestYaw DestFree]:number
+@persist OpsBox:entity
+@trigger none
+
+if(first() | dupefinished()){
+    
+    #v1.0   - rewritten for the hotloader configs. Reads Tracks/WorldMarks/ConfigName/Map from a hotload config by wire (.autowire, same as the Operations core) instead of #include
+    #         "ops" destination: teleports you beside the Operations box this chip is wired to (falls back to a name search), replaces the hardcoded Locations
+    #         track + industry teleports match the key or the friendly name, list/search, tracks without a spawnpos use the middle of boxhi/boxlo
+    #         plySetPos/plyNoclip come from the PlayerCore addon, so every use is behind #ifdef and the chip still loads without it
+    #old    - OPSgo by (probably) TBE: !opsgo loc <jobs|board> / !opsgo track <name>, #include "opsconfig/lober_jobs"
+    
+    Version = "v1.0"
+    
+    ####SETTINGS#############################################################
+    
+    OpsStandoff = 56 #how far (units) from the edge of the Operations box you are put down
+    TrackLift = 24 #units above a track's spawnpos/box middle (so you do not land inside the first car)
+    TrackNoclip = 1 #1 = noclip is turned on after a track/mark teleport (the old chip always did), 0 = leave it alone
+    MaxList = 12 #max lines for !opsgo list (printColor allows a burst of about 15)
+    
+    ####END_SETTINGS#########################################################
+    
+    #the old chip's hardcoded Locations, kept as an opt-in for !opsgo loc <name>. Map unknown, so they are off.
+    Spots = table()
+    #Spots["jobs"] = vec(-2480,-13710,1030)
+    #Spots["board"] = vec(-2400.35,-13884.4,1030.17)
+    
+    IxName = table()
+    IxInd = table()
+    IxKeys = array()
+    IxLow = array()
+    IxBuilt = 0
+    IxCount = 0
+    IxConfig = ""
+    
+    PlayerCore = 0
+#ifdef entity:plySetPos(vector)
+    PlayerCore = 1
+#endif
+    
+    ### Functions
+    
+    #Function that determines if the current iteration is out of processing time (same as the Operations core)
+    function number safe(){ 
+        
+        PerfTest++
+        return minquota() > 1000 & perf() & PerfTest < 150
+        
+    }
+    
+    #prints to chat but with color and flair (same look as the Operations core: OPS: becomes OPSgo:, || starts a new line)
+    function printM(Print:string){ 
+        
+        local P = Print:explode("||")
+        
+        P[1,string] = "OPSgo: "+P[1,string]
+        
+        for(X = 1,P:count()){
+
+            printColor(vec(30,100,200),P[X,string])
+            
+        }
+        
+    }
+    
+    #same, orange - the error color the old chip used
+    function printE(Print:string){ 
+        
+        local P = Print:explode("||")
+        
+        P[1,string] = "OPSgo: "+P[1,string]
+        
+        for(X = 1,P:count()){
+
+            printColor(vec(255,93,0),P[X,string])
+            
+        }
+        
+    }
+    
+    #lowercase, with the | line breaks used in track names turned into spaces, so "Rockfort|Grain|Terminal" == "rockfort grain terminal"
+    function string norm(S:string){
+        
+        return S:lower():replace("|\n"," "):replace("|"," "):replace("\n"," "):trim()
+        
+    }
+    
+    #a track's friendly name for chat (falls back to the key)
+    function string shown(K:string){
+        
+        local N = Tracks[K,table]["name",string]:replace("|\n"," "):replace("|"," ")
+        
+        if(N == ""){return K}
+        
+        return N
+        
+    }
+    
+    #is this E2 name an Operations box? Running ones are renamed by the core ("Operations v1.51 running ..."), fresh ones still carry the file name
+    function number isOpsName(N:string){
+        
+        return (N:left(11) == "Operations " | N:lower():find("gmtb_operations/operations_v") == 1)
+        
+    }
+    
+    #finds the main Operations box: the one this chip is wired to, else the remembered one, else the nearest running box you own
+    function entity findOps(){
+        
+        local W = ioInputEntity("CurrentCarcount")
+        
+        if(W:isValid() & W != entity()){return W}
+        if(OpsBox:isValid()){return OpsBox}
+        
+        findByClass("gmod_wire_expression2")
+        local E2s = findToArray()
+        local Best = noentity()
+        local BestRank = 999999999
+        
+        for(X = 1,E2s:count()){
+            
+            local E = E2s[X,entity]
+            local N = E:getName()
+            
+            if(E != entity() & E:owner() == owner() & isOpsName(N)){
+                
+                local Rank = E:pos():distance(entity():pos())
+                if(N:left(11) != "Operations "){Rank += 1000000} #one that has not loaded a config yet loses to one that has
+                
+                if(Rank < BestRank){
+                    
+                    Best = E
+                    BestRank = Rank
+                    
+                }
+                
+            }
+            
+        }
+        
+        return Best
+        
+    }
+    
+    #a clear spot to stand beside the Operations box. Tries 8 sides (its front first) and keeps the first where a player-sized hull fits.
+    #sets DestYaw (so you face the box) and DestFree (0 = nothing was clear, the front is used anyway)
+    function vector opsSpot(Ops:entity){
+        
+        local C = Ops:boxCenterW()
+        local Sz = Ops:boxSize()
+        local R = vec(Sz:x(),Sz:y(),0):length()/2 + OpsStandoff
+        local BaseZ = Ops:pos():z() + Ops:boxMin():z() + 2 #assumes the box is standing upright
+        local Yaw0 = Ops:angles():yaw()
+        local Turns = array(0,180,90,270,45,225,135,315)
+        local Fallback = vec()
+        
+        DestFree = 0
+        
+        for(X = 1,Turns:count()){
+            
+            local Dir = ang(0,Yaw0+Turns[X,number],0):forward()
+            local P = vec(C:x()+Dir:x()*R,C:y()+Dir:y()*R,BaseZ)
+            
+            if(X == 1){Fallback = P}
+            
+            local H = rangerOffsetHull(P+vec(0,0,1),P+vec(0,0,2),vec(-16,-16,0),vec(16,16,72))
+            
+            if(!H:hit() & !H:startSolid() & P:isInWorld()){
+                
+                DestFree = 1
+                DestYaw = (C-P):toAngle():yaw()
+                return P
+                
+            }
+            
+        }
+        
+        DestYaw = (C-Fallback):toAngle():yaw()
+        return Fallback
+        
+    }
+    
+    #moves the player. 1 = they are there, 0 = PlayerCore said no (or the spot is outside +-16000), -1 = PlayerCore is not installed
+    #Noclip: 1 on, 0 off, -1 leave alone
+    function number tp(Ply:entity,Pos:vector,Yaw:number,Noclip:number){
+        
+        local Result = -1
+        
+#ifdef entity:plySetPos(vector)
+        
+        if(Ply:inVehicle()){
+#ifdef entity:plyExitVehicle()
+            Ply:plyExitVehicle()
+#endif
+        }
+        
+        Ply:plySetPos(Pos)
+        
+#ifdef entity:plySetAng(angle)
+        Ply:plySetAng(ang(0,Yaw,0))
+#endif
+#ifdef entity:plyNoclip(number)
+        if(Noclip >= 0){Ply:plyNoclip(Noclip)}
+#endif
+        
+        if(Ply:pos():distance(Pos) < 96){
+            Result = 1
+        }else{
+            Result = 0
+        }
+        
+#endif
+        
+        return Result
+        
+    }
+    
+    #tells the chip owner how a teleport went (printColor only ever reaches the chip owner)
+    function report(Ply:entity,R:number,Where:string){
+        
+        if(R == 1){
+            
+            printM("Teleported "+Ply:name()+" to "+Where+".")
+            
+        }elseif(R == 0){
+            
+            printE("Teleport of "+Ply:name()+" to "+Where+" did not land.||PlayerCore refuses unless that player has you as a prop protection friend (or you are an admin), or the spot is outside +-16000 units.")
+            
+        }else{
+            
+            printE("Cannot teleport: the PlayerCore addon (plySetPos) is not installed on this server.")
+            
+        }
+        
+    }
+    
+    #where a track puts you: its spawnpos, or the middle of its boxhi/boxlo when it has none. vec() = nothing usable
+    function vector trackPos(K:string){
+        
+        local T = Tracks[K,table]
+        
+        if(T:exists("spawnpos")){
+            
+            return T["spawnpos",vector] + vec(0,0,TrackLift)
+            
+        }
+        
+        if(T:exists("boxhi") & T:exists("boxlo")){
+            
+            return (T["boxhi",vector] + T["boxlo",vector])/2 + vec(0,0,TrackLift)
+            
+        }
+        
+        return vec()
+        
+    }
+    
+    #best matching track key for what the player typed ("" if none or unclear, and it says why).
+    #score: exact key 100, exact name 90, key starts with 70, name starts with 65, name contains 50, key contains 40.
+    #Ind = 1 only looks at industries (tracks with "work" or a "locgroup")
+    function string findTrack(Q:string,Ind:number){
+        
+        local BestScore = 0
+        local Best = array()
+        
+        for(X = 1,IxKeys:count()){
+            
+            if(!perf(70)){
+                
+                printE("Ran out of ops while searching, try a more specific name.")
+                return ""
+                
+            }
+            
+            local K = IxKeys[X,string]
+            
+            if(Ind & !IxInd[K,number]){continue}
+            
+            local KL = IxLow[X,string]
+            local NM = IxName[K,string]
+            local S = 0
+            
+            if(KL == Q){
+                S = 100
+            }elseif(NM == Q){
+                S = 90
+            }elseif(KL:find(Q) == 1){
+                S = 70
+            }elseif(NM != "" & NM:find(Q) == 1){
+                S = 65
+            }elseif(NM != "" & NM:find(Q)){
+                S = 50
+            }elseif(KL:find(Q)){
+                S = 40
+            }
+            
+            if(S > BestScore){
+                
+                BestScore = S
+                Best = array(K)
+                
+            }elseif(S > 0 & S == BestScore){
+                
+                Best:pushString(K)
+                
+            }
+            
+        }
+        
+        if(!Best:count()){
+            
+            printE("Nothing"+(Ind ? " (industries only)" : "")+" matches \""+Q+"\". Try !opsgo list "+Q)
+            return ""
+            
+        }
+        
+        if(Best:count() == 1){return Best[1,string]}
+        
+        #several matches: fine when they all share one friendly name (a yard with many tracks), then the lowest key wins
+        local SameName = 1
+        local Low = Best[1,string]
+        
+        for(X = 1,Best:count()){
+            
+            local K = Best[X,string]
+            
+            if(IxName[K,string] == "" | IxName[K,string] != IxName[Best[1,string],string]){SameName = 0}
+            if(K < Low){Low = K}
+            
+        }
+        
+        if(SameName){return Low}
+        
+        local Opt = array()
+        
+        for(X = 1,min(Best:count(),6)){
+            
+            Opt:pushString(Best[X,string]+" ("+shown(Best[X,string])+")")
+            
+        }
+        
+        printE("\""+Q+"\" matches "+Best:count()+" tracks: "+Opt:concat(", ")+(Best:count() > 6 ? ", ..." : "")+"||Be more specific, or use the key.")
+        return ""
+        
+    }
+    
+    function gotoTrack(Ply:entity,Q:string,Ind:number){
+        
+        if(Q == ""){
+            
+            printE("Usage: !opsgo "+(Ind ? "ind" : "track")+" <key or name>")
+            return
+            
+        }
+        
+        if(!IxBuilt){
+            
+            printE("No track list yet. Aim at me and say .autowire (or wait a moment if it just loaded).")
+            return
+            
+        }
+        
+        local K = findTrack(Q,Ind)
+        
+        if(K == ""){return}
+        
+        local P = trackPos(K)
+        
+        if(P == vec()){
+            
+            printE(K+" has neither a spawnpos nor a boxhi/boxlo, so there is nowhere to go.")
+            return
+            
+        }
+        
+        local T = Tracks[K,table]
+        local Yaw = Ply:eyeAngles():yaw()
+        
+        if(T:exists("spawnang")){Yaw = T["spawnang",number]}
+        
+        report(Ply,tp(Ply,P,Yaw,TrackNoclip ? 1 : -1),K+" ("+shown(K)+")")
+        
+    }
+    
+    function gotoOps(Ply:entity){
+        
+        local Ops = findOps()
+        
+        if(!Ops:isValid()){
+            
+            printE("No Operations box found.||Wire me to it with .autowire (aim at me), or put the box down and try again.")
+            return
+            
+        }
+        
+        OpsBox = Ops
+        
+        local P = opsSpot(Ops)
+        local Where = Ops:getName()
+        
+        if(!DestFree){Where += " (nothing clear beside it, so noclip is on)"}
+        
+        report(Ply,tp(Ply,P,DestYaw,DestFree ? -1 : 1),Where)
+        
+    }
+    
+    #map marks from the config (WorldMarks entries are array(label,pos,size)) and any Spots set in the code
+    function gotoMark(Ply:entity,Q:string){
+        
+        if(Q == ""){
+            
+            printE("Usage: !opsgo loc <mark name>  (or: !opsgo ops)")
+            return
+            
+        }
+        
+        if(Spots:exists(Q)){
+            
+            report(Ply,tp(Ply,Spots[Q,vector],Ply:eyeAngles():yaw(),TrackNoclip ? 1 : -1),"spot "+Q)
+            return
+            
+        }
+        
+        local Found = -1
+        
+        for(X = 1,WorldMarks:count()){
+            
+            local L = norm(WorldMarks[X,array][1,string])
+            
+            if(L == Q){
+                
+                Found = X
+                break
+                
+            }elseif(Found == -1 & L != "" & L:find(Q)){
+                
+                Found = X
+                
+            }
+            
+        }
+        
+        if(Found == -1){
+            
+            printE("No map mark called \""+Q+"\". Marks come from the config's WorldMarks; try !opsgo list "+Q)
+            return
+            
+        }
+        
+        local A = WorldMarks[Found,array]
+        
+        report(Ply,tp(Ply,A[2,vector],Ply:eyeAngles():yaw(),TrackNoclip ? 1 : -1),"mark "+A[1,string])
+        
+    }
+    
+    function listTracks(Q:string){
+        
+        if(!IxBuilt){
+            
+            printE("No track list yet. Aim at me and say .autowire.")
+            return
+            
+        }
+        
+        if(Q == ""){
+            
+            printM("\""+ConfigName+"\": "+IxKeys:count()+" tracks ("+IxIndCount+" industries), "+WorldMarks:count()+" map marks.||!opsgo list <text> searches keys and names, !opsgo list all shows the first "+MaxList+".")
+            return
+            
+        }
+        
+        local Hits = array()
+        
+        for(X = 1,IxKeys:count()){
+            
+            if(!perf(70)){break}
+            
+            if(Q == "all" | IxLow[X,string]:find(Q) | (IxName[IxKeys[X,string],string] != "" & IxName[IxKeys[X,string],string]:find(Q))){
+                
+                Hits:pushString(IxKeys[X,string])
+                
+            }
+            
+        }
+        
+        if(!Hits:count()){
+            
+            printE("No track matches \""+Q+"\".")
+            return
+            
+        }
+        
+        #no sort function in E2: pull out the lowest key, MaxList times
+        local Lines = array()
+        local Pool = Hits:clone()
+        
+        while(Lines:count() < MaxList & Pool:count() & perf(70)){
+            
+            local Mi = 1
+            
+            for(X = 2,Pool:count()){
+                
+                if(Pool[X,string] < Pool[Mi,string]){Mi = X}
+                
+            }
+            
+            local K = Pool[Mi,string]
+            Lines:pushString(K+" - "+shown(K)+(IxInd[K,number] ? " [industry]" : ""))
+            Pool:remove(Mi)
+            
+        }
+        
+        local Out = Hits:count()+" match"+(Hits:count() == 1 ? "" : "es")+":||"+Lines:concat("||")
+        
+        if(Pool:count()){Out += "||... and "+Pool:count()+" more, narrow it down"}
+        
+        printM(Out)
+        
+    }
+    
+    function status(){
+        
+        local Ops = findOps()
+        local Cfg = ioInputEntity("Tracks")
+        local Out = "OPSgo "+Version+" status"
+        
+        Out += "||Config: "+(IxBuilt ? "\""+ConfigName+"\", "+IxKeys:count()+" tracks, "+WorldMarks:count()+" marks" : "none loaded (aim at me, say .autowire)")
+        
+        if(Cfg:isValid()){Out += " via "+Cfg:getName()}
+        if(Map != "" & Map != _MAP){Out += "||Warning: this config is for "+Map+" but the server is on "+_MAP}
+        
+        Out += "||Operations box: "+(Ops:isValid() ? Ops:getName()+(ioInputEntity("CurrentCarcount"):isValid() ? " (wired, "+CurrentCarcount+" cars)" : " (found by name, not wired)") : "not found")
+        Out += "||PlayerCore: "+(PlayerCore ? "installed" : "MISSING, teleports are disabled")
+        Out += "||Who can use it: you, and anyone who has you as a prop protection friend"
+        
+        printM(Out)
+        
+    }
+    
+    function help(){
+        
+        printM("Commands:||!opsgo ops - stand beside the Operations box||!opsgo track <key or name> - go to a track (rockgrain1, or rockfort grain)||!opsgo ind <key or name> - same, industries only||!opsgo loc <mark> - a map mark from the config||!opsgo list [text] - search tracks||!opsgo walk - noclip off||!opsgo status||Owner, aimed at the chip: .autowire")
+        
+    }
+    
+    #(re)starts building the search index when the config's track list changed
+    function refreshIndex(){
+        
+        if(Tracks:count() == 0){return}
+        if(Tracks:count() == IxCount & ConfigName == IxConfig){return}
+        
+        IxCount = Tracks:count()
+        IxConfig = ConfigName
+        IxBuilt = 0
+        IxKeys = Tracks:keys()
+        IxLow = array()
+        IxName = table()
+        IxInd = table()
+        IxIndCount = 0
+        IxPos = 1
+        
+        timer("index",20)
+        
+    }
+    
+    #wires this chip to the nearest hotload config and the main Operations box (the same search as the core's .autowire)
+    function autowire(){
+        
+        findByClass("gmod_wire_expression2")
+        local E2s = findToArray()
+        local Cfg = noentity()
+        local CfgD = 999999999
+        local Ops = noentity()
+        local OpsD = 999999999
+        
+        for(X = 1,E2s:count()){
+            
+            local E = E2s[X,entity]
+            
+            if(E == entity() | E:owner() != owner()){continue}
+            
+            local N = E:getName()
+            local D = E:pos():distance(entity():pos())
+            
+            if(N:find("opsconfig") & N:find("hotload")){
+                
+                if(D < CfgD){
+                    
+                    Cfg = E
+                    CfgD = D
+                    
+                }
+                
+            }elseif(isOpsName(N)){
+                
+                if(N:left(11) != "Operations "){D += 1000000}
+                
+                if(D < OpsD){
+                    
+                    Ops = E
+                    OpsD = D
+                    
+                }
+                
+            }
+            
+        }
+        
+        if(Ops:isValid()){
+            
+            entity():createWire(Ops,"CurrentCarcount","CurrentCarcount")
+            OpsBox = Ops
+            printM("Wired to "+Ops:getName()+".")
+            
+        }else{
+            
+            printE("Did not find an Operations box.")
+            
+        }
+        
+        local Ports = array("Tracks","WorldMarks","ConfigName","Map")
+        
+        if(Cfg:isValid()){
+            
+            foreach(_:number, P:string = Ports){
+                
+                entity():createWire(Cfg,P,P)
+                
+            }
+            
+            printM("Wired to config "+Cfg:getName()+".")
+            
+        }elseif(Ops:isValid() & Ops:wirelink():hasOutput("TracksLoaded")){
+            
+            #not in the core yet: if the Operations box ever exports its loaded config, this picks it up
+            entity():createWire(Ops,"Tracks","TracksLoaded")
+            entity():createWire(Ops,"WorldMarks","WorldMarksLoaded")
+            entity():createWire(Ops,"ConfigName","ConfigNameLoaded")
+            entity():createWire(Ops,"Map","MapLoaded")
+            printM("No hotload config found, using the Operations box's own loaded config.")
+            
+        }else{
+            
+            printE("Did not find a hotload config (an E2 with \"opsconfig\" and \"hotload\" in its name).")
+            
+        }
+        
+        timer("wired",400)
+        
+    }
+    
+    entity():setName("OPSgo "+Version+" - no config")
+    printM("Loaded "+Version+". Aim at me and say .autowire to link the Operations box and a hotload config, !opsgo help for commands.")
+    
+    if(!PlayerCore){printE("PlayerCore (plySetPos) is not installed, so teleports are disabled.")}
+    
+    timer("watch",5000)
+    
+}
+
+event chat(Ply:entity, Said:string, Team:number){
+    
+    local Msg = Said:trim()
+    local Low = Msg:lower()
+    local Sp = Low:find(" ")
+    local Head = Low
+    
+    if(Sp){Head = Low:left(Sp-1)}
+    
+    if(Head == ".autowire"){
+        
+        #owner only, and only when aiming at this chip (so it never fires the Operations box's own .autowire)
+        if(Ply == owner() & owner():aimEntity() == entity()){
+            
+            hideChat(1)
+            autowire()
+            
+        }
+        
+    }elseif(Head == "!opsgo" | Head == ".opsgo"){
+        
+        #the old chip's rule, kept: you, or anyone who has trusted (prop protection friended) the chip owner
+        if(Ply == owner() | Ply:trusts(owner())){
+            
+            hideChat(1)
+            PerfTest = 0
+            
+            local Rest = ""
+            
+            if(Sp){Rest = norm(Low:sub(Sp+1))}
+            
+            local Sub = Rest:explode(" ")[1,string]
+            local Arg = Rest:sub(Sub:length()+2):trim()
+            
+            if(Sub == "" | Sub == "help"){
+                
+                help()
+                
+            }elseif(Sub == "ops" | Sub == "box" | Sub == "operations"){
+                
+                gotoOps(Ply)
+                
+            }elseif(Sub == "loc" | Sub == "mark"){
+                
+                if(Arg == "ops"){gotoOps(Ply)}else{gotoMark(Ply,Arg)}
+                
+            }elseif(Sub == "track" | Sub == "t"){
+                
+                gotoTrack(Ply,Arg,0)
+                
+            }elseif(Sub == "ind" | Sub == "industry" | Sub == "i"){
+                
+                gotoTrack(Ply,Arg,1)
+                
+            }elseif(Sub == "list" | Sub == "search" | Sub == "find"){
+                
+                listTracks(Arg)
+                
+            }elseif(Sub == "walk"){
+                
+#ifdef entity:plyNoclip(number)
+                Ply:plyNoclip(0)
+#endif
+                printM(Ply:name()+": noclip off.")
+                
+            }elseif(Sub == "status"){
+                
+                status()
+                
+            }else{
+                
+                gotoTrack(Ply,Rest,0) #!opsgo rockfort grain == !opsgo track rockfort grain
+                
+            }
+            
+        }
+        
+    }
+    
+}
+
+if(clk("index")){
+    
+    PerfTest = 0
+    
+    while(IxPos <= IxKeys:count() & safe()){
+        
+        local K = IxKeys[IxPos,string]
+        local T = Tracks[K,table]
+        
+        IxPos++
+        IxLow:pushString(K:lower())
+        IxName[K,string] = norm(T["name",string])
+        
+        if(T["work",array]:count() | T["locgroup",string] != ""){
+            
+            IxInd[K,number] = 1
+            IxIndCount++
+            
+        }
+        
+    }
+    
+    if(IxPos <= IxKeys:count()){
+        
+        timer("index",50)
+        
+    }else{
+        
+        IxBuilt = 1
+        entity():setName("OPSgo "+Version+" - "+ConfigName:replace("Operations","Ops")+" ("+IxKeys:count()+" tracks)")
+        printM("Indexed "+IxKeys:count()+" tracks ("+IxIndCount+" industries) from \""+ConfigName+"\".")
+        
+    }
+    
+}elseif(clk("watch")){
+    
+    #picks up a hotloaded config change without anyone typing anything
+    refreshIndex()
+    timer("watch",5000)
+    
+}elseif(clk("wired")){
+    
+    refreshIndex()
+    status()
+    
+}

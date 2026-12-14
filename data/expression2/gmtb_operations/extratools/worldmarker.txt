@@ -4,7 +4,11 @@
 @persist 
 @trigger 
 
-
+if(first()){
+    
+    print("Use .w to print markers at your cursor.")
+    
+}
 
 runOnChat(1)
     
@@ -33,5 +37,3 @@ if(chatClk(owner()) & EX[1,string] == ".w"){
     hideChat(1)
     
 }
-
-#pscslaggrind pscslagdump psccokeoven psciron pscblastlime pscblast1 pscblastcoke pscbofscrap pscbofio

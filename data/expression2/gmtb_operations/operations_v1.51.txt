@@ -695,12 +695,12 @@ if(first() | dupefinished()){
             
             if(RteStep != Route:count() & FD == ""){
                 
-                Lading += " - "
-
-                Lading += "Sub-block "
+                Lading += " - Sub-block "
                 local SubDisc = 0
                 
-                for(X = RteStep+1,min(Route:count(),RteStep+1)){
+                print()
+                
+                for(X = RteStep+1,Route:count()){
                     
                     local Name = TracksLoaded[Route[X,string]:explode("|")[2,string],table]["name",string]
                     local Disc = getDiscriminator(Name)
